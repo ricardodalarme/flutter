@@ -1584,6 +1584,93 @@ dev_dependencies:
     expect(assetManifestBin.readAsBytesSync(), isNot(equals(initialManifestBytes)));
   });
 
+  test('Skips rebuilding the test assets when no input changed', () async {
+    final testRunner = FakeFlutterTestRunner(0);
+    final Platform platform = toolContext.platform;
+    final testToolContext = FakeToolContext(
+      fs: fs,
+      logger: logger,
+      platform: platform,
+      processManager: FakeProcessManager.empty(),
+    );
+    fs.file('asset.txt').writeAsStringSync('1');
+    fs.file('pubspec.yaml').writeAsStringSync('''
+name: my_app
+flutter:
+  assets:
+    - asset.txt
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter''');
+    final testCommand = TestCommand(
+      assetBundleFactory: AssetBundleFactory.defaultInstance(
+        fileSystem: fs,
+        flutterRoot: '',
+        logger: logger,
+        platform: platform,
+      ),
+      templateRenderer: const MustacheTemplateRenderer(),
+      toolContext: testToolContext,
+      testRunner: testRunner,
+    );
+    final CommandRunner<void> commandRunner = createTestCommandRunner(testCommand);
+    final File builtAsset = fs.file(fs.path.join('build', 'unit_test_assets', 'asset.txt'));
+
+    await commandRunner.run(const <String>['test', '--no-pub']);
+    expect(builtAsset, exists);
+    builtAsset.deleteSync();
+
+    await commandRunner.run(const <String>['test', '--no-pub']);
+
+    expect(builtAsset, isNot(exists));
+  });
+
+  test('Rebuilds the test assets when an asset changed', () async {
+    final testRunner = FakeFlutterTestRunner(0);
+    final Platform platform = toolContext.platform;
+    final testToolContext = FakeToolContext(
+      fs: fs,
+      logger: logger,
+      platform: platform,
+      processManager: FakeProcessManager.empty(),
+    );
+    fs.file('asset.txt').writeAsStringSync('1');
+    fs.file('pubspec.yaml').writeAsStringSync('''
+name: my_app
+flutter:
+  assets:
+    - asset.txt
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter''');
+    final testCommand = TestCommand(
+      assetBundleFactory: AssetBundleFactory.defaultInstance(
+        fileSystem: fs,
+        flutterRoot: '',
+        logger: logger,
+        platform: platform,
+      ),
+      templateRenderer: const MustacheTemplateRenderer(),
+      toolContext: testToolContext,
+      testRunner: testRunner,
+    );
+    final CommandRunner<void> commandRunner = createTestCommandRunner(testCommand);
+    final File builtAsset = fs.file(fs.path.join('build', 'unit_test_assets', 'asset.txt'));
+
+    await commandRunner.run(const <String>['test', '--no-pub']);
+    expect(builtAsset, exists);
+    builtAsset.deleteSync();
+    fs.file('asset.txt').writeAsStringSync('2');
+
+    await commandRunner.run(const <String>['test', '--no-pub']);
+
+    expect(builtAsset.readAsStringSync(), '2');
+  });
+
   test('Rebuild the asset bundle if the asset manifest on disk does not match the newly generated asset manifest', () async {
     final testRunner = FakeFlutterTestRunner(0);
     final Platform platform = toolContext.platform;

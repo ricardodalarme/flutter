@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'dart:convert';
+
 import 'package:meta/meta.dart';
 import 'package:package_config/package_config_types.dart';
 
@@ -885,6 +887,13 @@ Ensure that the file is a valid UTF-8 encoded Dart test file.''');
     FlutterHookResult? flutterHookResult,
   }) async {
     final ToolContext(:Config config, :FileSystem fs) = toolContext;
+    final File stamp = fs.file(
+      fs.path.join(getBuildDirectory(config, fs), 'test_cache', 'unit_test_assets.stamp'),
+    );
+    final List<Uri> hookDependencies = flutterHookResult?.dependencies ?? const <Uri>[];
+    if (_testAssetsUpToDate(stamp, flavor, packageConfigPath, hookDependencies)) {
+      return;
+    }
     final AssetBundle assetBundle = _assetBundleFactory.createBundle();
     final int build = await assetBundle.build(
       flutterHookResult: flutterHookResult,
@@ -918,6 +927,88 @@ Ensure that the file is a valid UTF-8 encoded Dart test file.''');
         cachedFlavorFile.writeAsStringSync(flavor);
       }
     }
+    _writeTestAssetsStamp(stamp, flavor, packageConfigPath, <String>[
+      for (final File file in <File>[
+        ...assetBundle.inputFiles,
+        ...assetBundle.additionalDependencies,
+      ])
+        if (file.existsSync()) file.absolute.path,
+      for (final Uri dependency in hookDependencies) dependency.toFilePath(),
+    ]);
+  }
+
+  /// Whether the test assets were built by a run whose inputs have not changed
+  /// since.
+  ///
+  /// The stamp lists every input file and the directories that hold them, so
+  /// files added to or removed from an asset directory are noticed.
+  bool _testAssetsUpToDate(
+    File stamp,
+    String? flavor,
+    String packageConfigPath,
+    List<Uri> hookDependencies,
+  ) {
+    final FileSystem fs = toolContext.fs;
+    final File manifest = fs.file(
+      fs.path.join(
+        getBuildDirectory(toolContext.config, fs),
+        'unit_test_assets',
+        'AssetManifest.bin',
+      ),
+    );
+    if (!stamp.existsSync() || !manifest.existsSync()) {
+      return false;
+    }
+    final Object? contents;
+    try {
+      contents = json.decode(stamp.readAsStringSync());
+    } on FormatException {
+      return false;
+    }
+    if (contents is! Map<String, Object?> ||
+        contents['flutterRevision'] != toolContext.flutterVersion.frameworkRevision ||
+        contents['flavor'] != flavor ||
+        contents['packageConfig'] != fs.path.absolute(packageConfigPath) ||
+        contents['paths'] is! List<Object?>) {
+      return false;
+    }
+    final DateTime built = stamp.lastModifiedSync();
+    final paths = <String>{
+      // A bundle changed since, for example by another Flutter version.
+      manifest.path,
+      ...(contents['paths']! as List<Object?>).cast<String>(),
+      for (final Uri dependency in hookDependencies) dependency.toFilePath(),
+    };
+    for (final path in paths) {
+      final FileStat stat = fs.statSync(path);
+      if (stat.type == FileSystemEntityType.notFound || !stat.modified.isBefore(built)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _writeTestAssetsStamp(
+    File stamp,
+    String? flavor,
+    String packageConfigPath,
+    List<String> inputs,
+  ) {
+    final FileSystem fs = toolContext.fs;
+    final paths = <String>{
+      fs.path.absolute(packageConfigPath),
+      fs.path.absolute('pubspec.yaml'),
+      for (final input in inputs) ...<String>[input, fs.path.dirname(input)],
+    };
+    stamp.parent.createSync(recursive: true);
+    stamp.writeAsStringSync(
+      json.encode(<String, Object?>{
+        'flutterRevision': toolContext.flutterVersion.frameworkRevision,
+        'flavor': flavor,
+        'packageConfig': fs.path.absolute(packageConfigPath),
+        'paths': paths.toList(),
+      }),
+    );
   }
 
   Future<bool> _needsRebuild(
