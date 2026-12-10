@@ -11,6 +11,7 @@ import 'package:process/process.dart';
 import '../artifacts.dart';
 import '../base/config.dart';
 import '../base/file_system.dart';
+import '../base/io.dart' show pid;
 import '../base/logger.dart';
 import '../base/platform.dart';
 import '../base/process.dart';
@@ -121,9 +122,21 @@ class TestCompiler {
   }) : _toolContext = toolContext,
        testFilePath =
            precompiledDillPath ?? _computeTestFilePath(toolContext, flutterProject, buildInfo),
+       workspaceTestFilePath = precompiledDillPath == null
+           ? _computeWorkspaceTestFilePath(toolContext, flutterProject, buildInfo)
+           : null,
        shouldCopyDillFile = precompiledDillPath == null {
-    this.buildInfo = buildInfo.copyWith(initializeFromDill: testFilePath);
-    final ToolContext(:FileSystem fs, :Logger logger) = _toolContext;
+    final FileSystem fs = _toolContext.fs;
+    // A workspace member without a cache of its own starts from the one the
+    // members share, as they resolve their dependencies to the same files.
+    _startsFromWorkspace =
+        workspaceTestFilePath != null &&
+        !fs.file(testFilePath).existsSync() &&
+        fs.file(workspaceTestFilePath).existsSync();
+    this.buildInfo = buildInfo.copyWith(
+      initializeFromDill: _startsFromWorkspace ? workspaceTestFilePath : testFilePath,
+    );
+    final Logger logger = _toolContext.logger;
     // Compiler maintains and updates single incremental dill file.
     // Incremental compilation requests done for each test copy that file away
     // for independent execution.
@@ -165,11 +178,50 @@ class TestCompiler {
     );
   }
 
+  /// The cache shared by the members of the workspace the project is in, or
+  /// null if it is not a workspace member.
+  static String? _computeWorkspaceTestFilePath(
+    ToolContext toolContext,
+    FlutterProject? flutterProject,
+    BuildInfo buildInfo,
+  ) {
+    if (flutterProject == null) {
+      return null;
+    }
+    final ToolContext(:Config config, :FileSystem fs) = toolContext;
+    // A workspace member resolves its packages through the workspace root's
+    // package config.
+    final String workspaceRoot = fs.path.dirname(
+      fs.path.dirname(fs.path.absolute(buildInfo.packageConfigPath)),
+    );
+    if (fs.path.equals(workspaceRoot, flutterProject.directory.absolute.path)) {
+      return null;
+    }
+    return fs.path.join(
+      workspaceRoot,
+      getBuildDirectory(config, fs),
+      'test_cache',
+      'workspace',
+      fs.path.basename(
+        getDefaultCachedKernelPath(
+          config: config,
+          fileSystem: fs,
+          trackWidgetCreation: buildInfo.trackWidgetCreation,
+          dartDefines: buildInfo.dartDefines,
+          targetModel: TargetModel.flutter,
+          extraFrontEndOptions: buildInfo.extraFrontEndOptions,
+        ),
+      ),
+    );
+  }
+
   final compilerController = StreamController<_CompilationRequest>();
   final compilationQueue = <_CompilationRequest>[];
   final FlutterProject? flutterProject;
   late final BuildInfo buildInfo;
   final String testFilePath;
+  final String? workspaceTestFilePath;
+  late final bool _startsFromWorkspace;
   final bool shouldCopyDillFile;
   final TestTimeRecorder? testTimeRecorder;
   final ResidentCompilerFactory residentCompilerFactory = const ResidentCompilerFactory();
@@ -238,6 +290,37 @@ class TestCompiler {
     return residentCompiler;
   }
 
+  /// Writes the cache the workspace members share, compiled from an
+  /// entrypoint that imports only `flutter_test`.
+  ///
+  /// The compiler keeps every package library it starts from, so a cache
+  /// compiled from a member's tests would make every member that starts from
+  /// it carry that member's dependencies. Every test imports `flutter_test`.
+  Future<void> _writeWorkspaceCache(String workspaceCache) async {
+    final FileSystem fs = _toolContext.fs;
+    final File entrypoint = fs.file(fs.path.join(outputDill.parent.path, 'workspace_cache.dart'))
+      ..writeAsStringSync("import 'package:flutter_test/flutter_test.dart';\n\nvoid main() {}\n");
+    final CompilerOutput? output = await compiler!.recompile(
+      entrypoint.uri,
+      <Uri>[entrypoint.uri],
+      outputPath: outputDill.path,
+      packageConfig: buildInfo.packageConfig,
+      projectRootPath: flutterProject?.directory.absolute.path,
+      fs: fs,
+    );
+    if (output == null || output.errorCount > 0) {
+      compiler!.reset();
+      return;
+    }
+    compiler!.accept();
+    compiler!.reset();
+    // Through a temporary file, as other members may be reading it.
+    final File temporary = fs.file('$workspaceCache.$pid.tmp');
+    temporary.parent.createSync(recursive: true);
+    await fs.file(output.outputFilename).copy(temporary.path);
+    temporary.renameSync(workspaceCache);
+  }
+
   // Handle a compilation request.
   Future<void> _onCompilationRequest(_CompilationRequest request) async {
     final bool isEmpty = compilationQueue.isEmpty;
@@ -287,6 +370,14 @@ class TestCompiler {
             invalidatedRegistrantFiles.add(flutterProject!.dartPluginRegistrant.absolute.uri);
             _registrantLanguageVersion = languageVersion;
           }
+        }
+
+        final String? workspaceCache = workspaceTestFilePath;
+        if (firstCompile &&
+            shouldCopyDillFile &&
+            workspaceCache != null &&
+            !fs.file(workspaceCache).existsSync()) {
+          await _writeWorkspaceCache(workspaceCache);
         }
 
         final CompilerOutput? compilerOutput = await compiler!.recompile(
