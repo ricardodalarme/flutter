@@ -1996,6 +1996,105 @@ dev_dependencies:
       expect(testRunner.lastDebuggingOptionsValue.uninstallApp, true);
     });
 
+    test('enables DDS by default', () async {
+      final testRunner = _OptionsRecordingTestRunner();
+
+      final testCommand = TestCommand(
+        assetBundleFactory: AssetBundleFactory.defaultInstance(
+          fileSystem: fs,
+          flutterRoot: '',
+          logger: logger,
+          platform: toolContext.platform,
+        ),
+        templateRenderer: const MustacheTemplateRenderer(),
+        toolContext: toolContext,
+        testRunner: testRunner,
+      );
+      final CommandRunner<void> commandRunner = createTestCommandRunner(testCommand);
+
+      await commandRunner.run(const <String>['test', '--no-pub']);
+      expect(testRunner.lastDebuggingOptionsValue.enableDds, isTrue);
+    });
+
+    test('--coverage disables DDS', () async {
+      final testRunner = _OptionsRecordingTestRunner();
+
+      final testCommand = TestCommand(
+        assetBundleFactory: AssetBundleFactory.defaultInstance(
+          fileSystem: fs,
+          flutterRoot: '',
+          logger: logger,
+          platform: toolContext.platform,
+        ),
+        templateRenderer: const MustacheTemplateRenderer(),
+        toolContext: toolContext,
+        testRunner: testRunner,
+      );
+      final CommandRunner<void> commandRunner = createTestCommandRunner(testCommand);
+
+      // The runner collects no coverage, so the command fails after the run.
+      await expectLater(
+        commandRunner.run(const <String>['test', '--no-pub', '--coverage']),
+        throwsToolExit(),
+      );
+      expect(testRunner.lastDebuggingOptionsValue.enableDds, isFalse);
+    });
+
+    test('--coverage keeps DDS with --dds', () async {
+      final testRunner = _OptionsRecordingTestRunner();
+
+      final testCommand = TestCommand(
+        assetBundleFactory: AssetBundleFactory.defaultInstance(
+          fileSystem: fs,
+          flutterRoot: '',
+          logger: logger,
+          platform: toolContext.platform,
+        ),
+        templateRenderer: const MustacheTemplateRenderer(),
+        toolContext: toolContext,
+        testRunner: testRunner,
+      );
+      final CommandRunner<void> commandRunner = createTestCommandRunner(testCommand);
+
+      // The runner collects no coverage, so the command fails after the run.
+      await expectLater(
+        commandRunner.run(const <String>['test', '--no-pub', '--coverage', '--dds']),
+        throwsToolExit(),
+      );
+      expect(testRunner.lastDebuggingOptionsValue.enableDds, isTrue);
+    });
+
+    test('--coverage keeps DDS with --start-paused', () async {
+      final testRunner = _OptionsRecordingTestRunner();
+
+      final testCommand = TestCommand(
+        assetBundleFactory: AssetBundleFactory.defaultInstance(
+          fileSystem: fs,
+          flutterRoot: '',
+          logger: logger,
+          platform: toolContext.platform,
+        ),
+        templateRenderer: const MustacheTemplateRenderer(),
+        toolContext: toolContext,
+        testRunner: testRunner,
+      );
+      final CommandRunner<void> commandRunner = createTestCommandRunner(testCommand);
+
+      // The runner collects no coverage, so the command fails after the run.
+      await expectLater(
+        commandRunner.run(const <String>[
+          'test',
+          '--no-pub',
+          '--coverage',
+          '--start-paused',
+          '--',
+          'test/some_test.dart',
+        ]),
+        throwsToolExit(),
+      );
+      expect(testRunner.lastDebuggingOptionsValue.enableDds, isTrue);
+    });
+
     test('--no-uninstall sets uninstallApp to false', () async {
       final testRunner = FakeFlutterTestRunner(0);
 
@@ -2599,6 +2698,21 @@ resolution: workspace
       },
     );
   });
+}
+
+/// Records the options of a run without running or collecting anything.
+class _OptionsRecordingTestRunner extends FakeFlutterTestRunner {
+  _OptionsRecordingTestRunner() : super(0);
+
+  @override
+  Future<int> runTests(
+    TestWrapper testWrapper,
+    List<Uri> testFiles,
+    TestExecutionSpecification spec,
+  ) async {
+    lastExecutionSpec = spec;
+    return exitCode;
+  }
 }
 
 class FakeFlutterTestRunner extends Fake implements FlutterTestRunner {

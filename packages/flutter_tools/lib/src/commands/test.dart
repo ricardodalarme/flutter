@@ -320,6 +320,14 @@ class TestCommand extends FlutterCommand
         'them separately.',
   );
 
+  /// Whether the run collects coverage and nothing else needs the Dart
+  /// Development Service: coverage is read from each test's VM service
+  /// directly, so starting DDS for every test file only costs time.
+  bool _collectsCoverageOnly({required bool startPaused}) =>
+      (getValue(_coverage) || getValue(_mergeCoverage) || getValue(_branchCoverage)) &&
+      !startPaused &&
+      !wasParsed(DebuggingOptionDescriptors.dds);
+
   static const _enableVmService = FlagOptionDescriptor(
     name: 'enable-vmservice',
     verboseOnly: true,
@@ -593,7 +601,7 @@ Ensure that the file is a valid UTF-8 encoded Dart test file.''');
       disableServiceOriginCheck: getValue(DebuggingOptionDescriptors.disableServiceOriginCheck),
       // On iOS >=14, keeping this enabled will leave a prompt on the screen.
       disablePortPublication: true,
-      enableDds: enableDds,
+      enableDds: enableDds && !_collectsCoverageOnly(startPaused: startPaused),
       usingCISystem: usingCISystem,
       enableImpeller: ImpellerStatus.fromBool(getValue(DebuggingOptionDescriptors.enableImpeller)),
       enableFlutterGpu: getValue(DebuggingOptionDescriptors.enableFlutterGpu) ?? false,
