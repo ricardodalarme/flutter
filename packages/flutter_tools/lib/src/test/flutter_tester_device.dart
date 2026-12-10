@@ -40,6 +40,7 @@ class FlutterTesterTestDevice extends TestDevice {
     required this.compileExpression,
     required this.fontConfigManager,
     required this.nativeAssetsBuilder,
+    this.workingDirectory,
   }) : assert(!debuggingOptions.startPaused || enableVmService),
        _gotProcessVmServiceUri = enableVmService
            ? Completer<Uri?>()
@@ -58,6 +59,9 @@ class FlutterTesterTestDevice extends TestDevice {
   final CompileExpression? compileExpression;
   final FontConfigManager fontConfigManager;
   final TestCompilerNativeAssetsBuilder? nativeAssetsBuilder;
+
+  /// The directory the test process starts in, or the tool's own if null.
+  final String? workingDirectory;
 
   late final _ddsLauncher = DartDevelopmentService(logger: toolContext.logger);
   final Completer<Uri?> _gotProcessVmServiceUri;
@@ -148,7 +152,11 @@ class FlutterTesterTestDevice extends TestDevice {
     logger.printTrace(
       'test $id: Starting flutter_tester process with command=$command, environment=$environment',
     );
-    _process = await processManager.start(command, environment: environment);
+    _process = await processManager.start(
+      command,
+      environment: environment,
+      workingDirectory: workingDirectory,
+    );
 
     // Unawaited to update state.
     unawaited(

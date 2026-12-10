@@ -488,7 +488,25 @@ class FlutterPlatform extends PlatformPlugin {
     throw Exception('Failed to compile $expression');
   }
 
-  TestDevice _createTestDevice(int ourTestCount) {
+  /// The workspace member that [testPath] belongs to, when it isn't the
+  /// project the tests run from.
+  FlutterProject? _memberOf(String testPath) {
+    final FlutterProject? project = flutterProject;
+    if (project == null) {
+      return null;
+    }
+    final FileSystem fs = _toolContext.fs;
+    Directory directory = fs.file(testPath).parent;
+    while (fs.path.isWithin(project.directory.path, directory.path)) {
+      if (directory.childFile('pubspec.yaml').existsSync()) {
+        return _toolContext.projectFactory.fromDirectory(directory);
+      }
+      directory = directory.parent;
+    }
+    return null;
+  }
+
+  TestDevice _createTestDevice(int ourTestCount, String testPath) {
     if (_isIntegrationTest) {
       return IntegrationTestTestDevice(
         applicationPackageFactory: _applicationPackageFactory!,
@@ -501,7 +519,9 @@ class FlutterPlatform extends PlatformPlugin {
         vmServiceConnector: _vmServiceConnector,
       );
     }
+    final FlutterProject? member = _memberOf(testPath);
     return FlutterTesterTestDevice(
+      workingDirectory: member?.directory.path,
       id: ourTestCount,
       toolContext: _toolContext,
       flutterTesterBinPath: flutterTesterBinPath,
@@ -509,8 +529,10 @@ class FlutterPlatform extends PlatformPlugin {
       machine: machine,
       debuggingOptions: debuggingOptions,
       host: host,
-      testAssetDirectory: testAssetDirectory,
-      flutterProject: flutterProject,
+      testAssetDirectory: member == null
+          ? testAssetDirectory
+          : _toolContext.fs.path.join(member.directory.path, 'build', 'unit_test_assets'),
+      flutterProject: member ?? flutterProject,
       icudtlPath: icudtlPath,
       compileExpression: _compileExpressionService,
       fontConfigManager: _fontConfigManager,
@@ -690,7 +712,7 @@ class FlutterPlatform extends PlatformPlugin {
       }
 
       logger.printTrace('test $ourTestCount: starting test device');
-      final TestDevice testDevice = _createTestDevice(ourTestCount);
+      final TestDevice testDevice = _createTestDevice(ourTestCount, testPath);
       final Stopwatch? testTimeRecorderStopwatch = testTimeRecorder?.start(TestTimePhases.Run);
       final remoteChannelCompleter = Completer<StreamChannel<String>>();
       unawaited(
