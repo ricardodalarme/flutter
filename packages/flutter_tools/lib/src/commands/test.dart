@@ -635,6 +635,29 @@ Ensure that the file is a valid UTF-8 encoded Dart test file.''');
     if (buildTestAssets || nativeAssetsManifest != null) {
       testAssetPath = fs.path.join(flutterProject.directory.path, 'build', 'unit_test_assets');
     }
+    // Tests of workspace members run with their own member's assets.
+    final Directory root = fs.currentDirectory;
+    for (final Directory member in _membersOf(flutterProject.directory, fs)) {
+      fs.currentDirectory = member;
+      try {
+        if (buildTestAssets) {
+          await _buildTestAsset(
+            flavor: buildInfo.flavor,
+            impellerStatus: debuggingOptions.enableImpeller,
+            buildMode: debuggingOptions.buildInfo.mode,
+            packageConfigPath: buildInfo.packageConfigPath,
+            flutterHookResult: flutterHookResult,
+          );
+        }
+        if (nativeAssetsManifest != null) {
+          final Directory assets = member.childDirectory('build').childDirectory('unit_test_assets')
+            ..createSync(recursive: true);
+          await fs.file(nativeAssetsManifest).copy(assets.childFile('NativeAssetsManifest.json').path);
+        }
+      } finally {
+        fs.currentDirectory = root;
+      }
+    }
     if (nativeAssetsManifest != null) {
       final Directory testAssetDirectory = fs.directory(testAssetPath);
       if (!testAssetDirectory.existsSync()) {
@@ -1026,4 +1049,23 @@ bool _shouldRunAsIntegrationTests(String currentDirectory, List<String> testFile
     ' Use separate invocations of `flutter test` to run integration tests'
     ' and unit tests.',
   );
+}
+
+extension on TestCommand {
+  /// The workspace members, other than the project at [project], that the
+  /// test files belong to.
+  Set<Directory> _membersOf(Directory project, FileSystem fs) {
+    final members = <String, Directory>{};
+    for (final Uri uri in _testFileUris) {
+      Directory directory = fs.file(uri).parent;
+      while (fs.path.isWithin(project.path, directory.path)) {
+        if (directory.childFile('pubspec.yaml').existsSync()) {
+          members[directory.path] = directory;
+          break;
+        }
+        directory = directory.parent;
+      }
+    }
+    return members.values.toSet();
+  }
 }
