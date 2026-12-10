@@ -4,6 +4,8 @@
 
 // Logic for native assets shared between all host OSes.
 
+import 'dart:convert';
+
 import 'package:code_assets/code_assets.dart' show OS;
 import 'package:meta/meta.dart';
 import 'package:package_config/package_config_types.dart';
@@ -167,8 +169,29 @@ Future<TestCompilerNativeAssetsBuildResult> testCompilerBuildNativeAssets(
     visualStudio: platform.isWindows ? VisualStudio(toolContext: toolContext) : null,
   );
 
-  // Then "install" the code assets so they can be used at runtime.
-  await installCodeAssets(
+  // Then "install" the code assets so they can be used at runtime, unless the
+  // last run installed the same ones and its output is still there.
+  final File installStamp = fileSystem.file(nativeAssetsDirUri.resolve('flutter_test_install.stamp'));
+  final String installKey = json.encode(<Object?>[
+    buildUri.toString(),
+    for (final FlutterCodeAsset code in dartHookResult.codeAssets)
+      <Object?>[
+        code.targetString,
+        code.codeAsset.encode().toJson(),
+        if (code.codeAsset.file case final Uri file?)
+          fileSystem.file(file).statSync().modified.microsecondsSinceEpoch,
+      ],
+  ]);
+  if (installStamp.existsSync() &&
+      fileSystem.file(nativeAssetsFileUri).existsSync() &&
+      _installedFilesExist(installStamp, installKey, fileSystem)) {
+    logger.printTrace('Native assets for flutter test are up to date.');
+    return (
+      nativeAssetsManifest: nativeAssetsFileUri,
+      flutterHookResult: dartHookResult.asFlutterResult,
+    );
+  }
+  final List<File> installed = await installCodeAssets(
     dartHookResult: dartHookResult,
     environmentDefines: environmentDefines,
     targetPlatform: TargetPlatform.tester,
@@ -180,6 +203,12 @@ Future<TestCompilerNativeAssetsBuildResult> testCompilerBuildNativeAssets(
     targetUri: buildUri,
   );
   assert(fileSystem.file(nativeAssetsFileUri).existsSync());
+  installStamp.writeAsStringSync(
+    json.encode(<String, Object?>{
+      'key': installKey,
+      'files': <String>[for (final File file in installed) file.absolute.path],
+    }),
+  );
 
   return (
     nativeAssetsManifest: nativeAssetsFileUri,
@@ -244,4 +273,19 @@ String _canonicalizeUriPath(FileSystem fileSystem, Uri uri) {
     }
   }
   return fileSystem.path.canonicalize(resolvedPath);
+}
+
+/// Whether [stamp] records an install for [key] whose files all still exist.
+bool _installedFilesExist(File stamp, String key, FileSystem fileSystem) {
+  try {
+    final Object? contents = json.decode(stamp.readAsStringSync());
+    if (contents is! Map<String, Object?> || contents['key'] != key) {
+      return false;
+    }
+    final Object? files = contents['files'];
+    return files is List<Object?> &&
+        files.every((Object? path) => path is String && fileSystem.file(path).existsSync());
+  } on FormatException {
+    return false;
+  }
 }
